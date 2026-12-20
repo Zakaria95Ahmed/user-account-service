@@ -1,0 +1,39 @@
+package com.example.useraccountservice.dto;
+
+import com.example.useraccountservice.enums.AccountStatus;
+import com.example.useraccountservice.enums.AccountType;
+import com.example.useraccountservice.enums.Currency;
+import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import lombok.*;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+
+@Getter
+@Setter
+@AllArgsConstructor
+@NoArgsConstructor
+@Builder
+@JsonInclude(JsonInclude.Include.NON_NULL)
+@JsonIgnoreProperties(ignoreUnknown = true)
+public class AccountDTO {
+
+    private Long id;
+
+    private String accountNumber;
+
+    @JsonFormat(shape = JsonFormat.Shape.STRING)
+    private BigDecimal balance;
+
+    private Currency currency;
+
+    private AccountType accountType;
+
+    private AccountStatus accountStatus;
+
+    private String ownerEmail;
+
+    private Instant createdAt;
+}

@@ -1,0 +1,36 @@
+package com.example.useraccountservice.controller;
+
+import com.example.useraccountservice.dto.ApiResponse;
+import com.example.useraccountservice.dto.AuthResponse;
+import com.example.useraccountservice.dto.LoginRequest;
+import com.example.useraccountservice.dto.RegistrationRequest;
+import com.example.useraccountservice.service.AuthService;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+@RequiredArgsConstructor
+@RestController
+@RequestMapping("/api/auth")
+public class AuthController {
+
+    private final AuthService authService;
+
+    @PostMapping("/register")
+    public ResponseEntity<ApiResponse<AuthResponse>> register(@RequestBody @Valid RegistrationRequest registrationRequest) {
+        ApiResponse<AuthResponse> response = authService.registerUser(registrationRequest);
+        return ResponseEntity.status(HttpStatus.CREATED).body(response);
+    }
+
+    @PostMapping("/login")
+    public ResponseEntity<ApiResponse<AuthResponse>> login(@RequestBody @Valid LoginRequest loginRequest) {
+        return ResponseEntity.ok(authService.loginUser(loginRequest));
+    }
+
+    @GetMapping("/hello")
+    public ResponseEntity<ApiResponse<String>> hello() {
+        return ResponseEntity.ok(new ApiResponse<>(HttpStatus.OK.value(), "Success", "Welcome To Nova Bank"));
+    }
+}

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- Reference data: runs in EVERY environment (no context filter) -->
+    <changeSet id="2025-01-002-seed-reference-roles" author="nova">
+        <insert tableName="roles">
+            <column name="name" value="CUSTOMER"/>
+        </insert>
+        <insert tableName="roles">
+            <column name="name" value="ADMIN"/>
+        </insert>
+        <rollback>
+            <delete tableName="roles">
+                <where>name IN ('CUSTOMER', 'ADMIN')</where>
+            </delete>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

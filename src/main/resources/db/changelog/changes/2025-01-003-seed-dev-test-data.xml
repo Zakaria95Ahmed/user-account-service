@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!--
+      DEV/TEST SEED DATA ONLY (never executed in production; default Liquibase context is 'prod').
+      Dev-only credentials are documented in README.dev.md.
+    -->
+    <changeSet id="2025-01-003-seed-dev-test-users-and-accounts" author="nova" context="dev or test">
+        <sql>
+            INSERT INTO users (email, password, first_name, last_name, enabled, created_at)
+            VALUES
+                ('alice@novabank.local', '$2a$10$dXJ3SW6G7P50lGmMkkmwe.20cQQubK3.HZWzG3YB1tlRy.fqvM/BG', 'Alice', 'Customer', TRUE, CURRENT_TIMESTAMP),
+                ('bob@novabank.local',   '$2a$10$X5wFBtLrL/kHcmrOGGTrGufsBX8CJ0WpQpF3pgeuxBB/H73BK1DW6', 'Bob',   'Customer', TRUE, CURRENT_TIMESTAMP);
+
+            INSERT INTO user_roles (user_id, role_id)
+            SELECT u.id, r.id
+            FROM users u
+                     JOIN roles r ON r.name = 'CUSTOMER'
+            WHERE u.email IN ('alice@novabank.local', 'bob@novabank.local');
+
+            INSERT INTO accounts (account_number, balance, currency, account_type, account_status, user_id, version, created_at)
+            SELECT '0010000001', 1000.0000, 'USD', 'SAVINGS', 'ACTIVE', u.id, 0, CURRENT_TIMESTAMP
+            FROM users u WHERE u.email = 'alice@novabank.local';
+
+            INSERT INTO accounts (account_number, balance, currency, account_type, account_status, user_id, version, created_at)
+            SELECT '0010000002', 500.0000, 'USD', 'CURRENT', 'ACTIVE', u.id, 0, CURRENT_TIMESTAMP
+            FROM users u WHERE u.email = 'bob@novabank.local';
+        </sql>
+        <rollback>
+            <sql>
+                DELETE FROM accounts WHERE account_number IN ('0010000001', '0010000002');
+                DELETE FROM user_roles WHERE user_id IN (
+                SELECT id FROM users WHERE email IN ('alice@novabank.local', 'bob@novabank.local')
+                );
+                DELETE FROM users WHERE email IN ('alice@novabank.local', 'bob@novabank.local');
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>
