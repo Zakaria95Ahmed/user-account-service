@@ -2,10 +2,10 @@ package com.example.useraccountservice.dto;
 
 import com.example.useraccountservice.enums.AccountStatus;
 import com.example.useraccountservice.enums.AccountType;
-import com.example.useraccountservice.enums.Currency;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.novabank.contracts.enums.Currency;
 import lombok.*;
 
 import java.math.BigDecimal;

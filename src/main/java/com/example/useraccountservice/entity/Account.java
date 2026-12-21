@@ -2,7 +2,7 @@ package com.example.useraccountservice.entity;
 
 import com.example.useraccountservice.enums.AccountStatus;
 import com.example.useraccountservice.enums.AccountType;
-import com.example.useraccountservice.enums.Currency;
+import com.novabank.contracts.enums.Currency;
 import jakarta.persistence.*;
 import lombok.*;
 

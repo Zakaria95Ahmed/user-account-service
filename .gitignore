@@ -45,3 +45,8 @@ target/
 .idea/
 *.iml
 *.log
+
+ua.txt
+tx.txt
+notif.txt
+databasechangelog.csv

@@ -6,15 +6,15 @@ import com.example.useraccountservice.entity.Role;
 import com.example.useraccountservice.entity.User;
 import com.example.useraccountservice.enums.AccountStatus;
 import com.example.useraccountservice.enums.AccountType;
-import com.example.useraccountservice.enums.Currency;
 import com.example.useraccountservice.exceptions.BadRequestException;
-import com.example.useraccountservice.kafka.dto.UserRegistrationEvent;
 import com.example.useraccountservice.kafka.service.AccountEventPublisher;
 import com.example.useraccountservice.repository.AccountRepository;
 import com.example.useraccountservice.repository.RoleRepository;
 import com.example.useraccountservice.repository.UserRepository;
 import com.example.useraccountservice.security.JwtService;
 import com.example.useraccountservice.service.AuthService;
+import com.novabank.contracts.enums.Currency;
+import com.novabank.contracts.events.UserRegistrationEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.modelmapper.ModelMapper;
@@ -100,6 +100,7 @@ public class AuthServiceImpl implements AuthService {
         accountRepository.save(accountToSaveToDb);
 
         // Note: Outbox pattern replaces direct Kafka publish in Phase 2.
+        // KI-61: bankName passed explicitly; @Builder.Default on nova-contracts does not change runtime behavior.
         UserRegistrationEvent userRegistrationEvent = UserRegistrationEvent.builder()
                 .email(savedUser.getEmail())
                 .firstName(savedUser.getFirstName())

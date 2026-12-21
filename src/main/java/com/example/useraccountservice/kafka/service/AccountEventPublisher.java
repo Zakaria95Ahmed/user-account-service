@@ -1,8 +1,7 @@
 package com.example.useraccountservice.kafka.service;
 
-
-import com.example.useraccountservice.kafka.dto.BalanceUpdateEvent;
-import com.example.useraccountservice.kafka.dto.UserRegistrationEvent;
+import com.novabank.contracts.events.BalanceUpdateEvent;
+import com.novabank.contracts.events.UserRegistrationEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -29,7 +28,7 @@ public class AccountEventPublisher {
         }
     }
 
-    public void publishTransactionNotificationEvent(BalanceUpdateEvent event){
+    public void publishTransactionNotificationEvent(BalanceUpdateEvent event) {
         try {
             kafkaTemplate.send(BALANCE_UPDATE_TOPIC, event.getEmail(), event);
             log.info("Balance Update Event Sent Out {}", event.getEmail());
@@ -38,5 +37,4 @@ public class AccountEventPublisher {
             log.info("Failed to Balance Update event: {}", e.getMessage());
         }
     }
-
 }

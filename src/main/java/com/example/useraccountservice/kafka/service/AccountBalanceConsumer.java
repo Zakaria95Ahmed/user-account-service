@@ -1,11 +1,10 @@
 package com.example.useraccountservice.kafka.service;
 
-
 import com.example.useraccountservice.entity.Account;
-import com.example.useraccountservice.enums.transaction.TransactionDirection;
 import com.example.useraccountservice.exceptions.NotFoundException;
-import com.example.useraccountservice.kafka.dto.BalanceUpdateEvent;
 import com.example.useraccountservice.repository.AccountRepository;
+import com.novabank.contracts.enums.TransactionDirection;
+import com.novabank.contracts.events.BalanceUpdateEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.kafka.annotation.KafkaListener;
@@ -20,10 +19,9 @@ public class AccountBalanceConsumer {
     private final AccountRepository accountRepository;
     private final AccountEventPublisher eventPublisher;
 
-
     @KafkaListener(topics = "balance-update-events", groupId = "account-group")
     @Transactional
-    public void consumerBalanceUpdate(BalanceUpdateEvent event){
+    public void consumerBalanceUpdate(BalanceUpdateEvent event) {
 
         log.info("processing balance update for account number: {}", event.getAccountNumber());
 
@@ -31,7 +29,7 @@ public class AccountBalanceConsumer {
                 .orElseThrow(() -> new NotFoundException("account Number nor found"));
 
         //update balance of the account
-        if(event.getTransactionDirection() == TransactionDirection.CREDIT){
+        if (event.getTransactionDirection() == TransactionDirection.CREDIT) {
             account.setBalance(account.getBalance().add(event.getAmount()));
         } else if (event.getTransactionDirection() == TransactionDirection.DEBIT) {
             account.setBalance(account.getBalance().subtract(event.getAmount()));
@@ -51,17 +49,5 @@ public class AccountBalanceConsumer {
                 .build();
 
         eventPublisher.publishTransactionNotificationEvent(balanceUpdateEventToPublishToNotification);
-
     }
-
 }
-
-
-
-
-
-
-
-
-
-
