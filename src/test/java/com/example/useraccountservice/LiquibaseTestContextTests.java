@@ -3,6 +3,7 @@ package com.example.useraccountservice;
 import com.example.useraccountservice.dto.AccountDTO;
 import com.example.useraccountservice.dto.ApiResponse;
 import com.example.useraccountservice.entity.User;
+import com.example.useraccountservice.repository.RefreshTokenRepository;
 import com.example.useraccountservice.repository.UserRepository;
 import com.example.useraccountservice.service.AccountService;
 import org.junit.jupiter.api.Test;
@@ -47,10 +48,15 @@ class LiquibaseTestContextTests {
     private UserRepository userRepository;
 
     @Autowired
+    private RefreshTokenRepository refreshTokenRepository;
+
+    @Autowired
     private PasswordEncoder passwordEncoder;
 
     @Test
     void testContextSeedsDataAndGetAllAccountsPopulatesOwnerEmailWithoutLazyError() {
+        assertThat(refreshTokenRepository.count()).isZero();
+
         ApiResponse<Page<AccountDTO>> response = accountService.getAllAccounts(PageRequest.of(0, 10));
 
         assertThat(response.statusCode()).isEqualTo(200);

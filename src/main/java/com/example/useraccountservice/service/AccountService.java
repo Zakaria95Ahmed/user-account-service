@@ -1,6 +1,7 @@
 package com.example.useraccountservice.service;
 
 import com.example.useraccountservice.dto.AccountDTO;
+import com.example.useraccountservice.dto.AccountLookupDTO;
 import com.example.useraccountservice.dto.ApiResponse;
 import com.example.useraccountservice.enums.AccountStatus;
 import org.springframework.data.domain.Page;
@@ -11,6 +12,8 @@ public interface AccountService {
     ApiResponse<AccountDTO> getMyAccount();
 
     ApiResponse<AccountDTO> getAccountNumber(String accountNumber);
+
+    ApiResponse<AccountLookupDTO> lookupAccount(String accountNumber);
 
     ApiResponse<AccountDTO> changeAccountStatus(String accountNumber, AccountStatus status);
 

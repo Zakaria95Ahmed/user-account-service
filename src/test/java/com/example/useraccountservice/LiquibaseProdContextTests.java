@@ -21,6 +21,10 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.math.BigDecimal;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -40,8 +44,7 @@ class LiquibaseProdContextTests {
         registry.add("spring.datasource.password", postgres::getPassword);
         registry.add("spring.liquibase.user", postgres::getUsername);
         registry.add("spring.liquibase.password", postgres::getPassword);
-        // Do NOT override spring.liquibase.contexts -> exercises production default ('prod'),
-        // ensuring 'dev or test' seed changesets are filtered out.
+        // Do NOT override spring.liquibase.contexts -> exercises production default ('prod')
         registry.add("app.bootstrap.admin.email", () -> "Admin@NovaBank.Local");
         registry.add("app.bootstrap.admin.password", () -> "StrongBootstrapPass!2026");
     }
@@ -73,6 +76,21 @@ class LiquibaseProdContextTests {
         assertThat(userRepository.findByEmail("alice@novabank.local")).isEmpty();
         assertThat(userRepository.findByEmail("bob@novabank.local")).isEmpty();
 
+        // Phase 1a: refresh_tokens table must be applied in prod context
+        List<String> executedIds = jdbcTemplate.queryForList("SELECT id FROM databasechangelog", String.class);
+        assertThat(executedIds).contains("2025-01-004-create-refresh-tokens-table");
+
+        List<String> refreshColumns = jdbcTemplate.queryForList(
+                """
+                SELECT column_name FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'refresh_tokens'
+                """,
+                String.class
+        );
+        assertThat(refreshColumns).containsExactlyInAnyOrder(
+                "id", "user_id", "family_id", "token_hash", "expires_at", "revoked_at", "replaced_by", "created_at"
+        );
+
         // Bootstrap admin should be created with normalized lowercase email
         User admin = userRepository.findByEmail("admin@novabank.local").orElseThrow();
         assertThat(admin.isEnabled()).isTrue();
@@ -91,7 +109,7 @@ class LiquibaseProdContextTests {
     }
 
     @Test
-    void databaseConstraintsEnforceLowercaseEmailCurrencyAndNonNegativeBalance() {
+    void databaseConstraintsEnforceLowercaseEmailCurrencyNonNegativeBalanceAndUniqueRefreshTokenHash() {
         // Case-insensitive unique email constraint
         assertThatThrownBy(() -> jdbcTemplate.update(
                 "INSERT INTO users (email, password, first_name, enabled) VALUES (?, ?, ?, ?)",
@@ -117,6 +135,18 @@ class LiquibaseProdContextTests {
         assertThatThrownBy(() -> jdbcTemplate.update(
                 "UPDATE accounts SET balance = -1.0000 WHERE user_id = ?",
                 userId
+        )).isInstanceOf(DataIntegrityViolationException.class);
+
+        // Phase 1a: refresh_tokens unique token_hash constraint
+        String hash = "a".repeat(64);
+        Timestamp expiresAt = Timestamp.from(Instant.now().plusSeconds(3600));
+        jdbcTemplate.update(
+                "INSERT INTO refresh_tokens (user_id, family_id, token_hash, expires_at) VALUES (?, ?, ?, ?)",
+                userId, UUID.randomUUID().toString(), hash, expiresAt
+        );
+        assertThatThrownBy(() -> jdbcTemplate.update(
+                "INSERT INTO refresh_tokens (user_id, family_id, token_hash, expires_at) VALUES (?, ?, ?, ?)",
+                userId, UUID.randomUUID().toString(), hash, expiresAt
         )).isInstanceOf(DataIntegrityViolationException.class);
     }
 }

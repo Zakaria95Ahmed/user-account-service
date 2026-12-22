@@ -8,5 +8,6 @@
     <include file="db/changelog/changes/2025-01-001-create-core-tables.xml"/>
     <include file="db/changelog/changes/2025-01-002-seed-reference-roles.xml"/>
     <include file="db/changelog/changes/2025-01-003-seed-dev-test-data.xml"/>
+    <include file="db/changelog/changes/2025-01-004-create-refresh-tokens-table.xml"/>
 
 </databaseChangeLog>

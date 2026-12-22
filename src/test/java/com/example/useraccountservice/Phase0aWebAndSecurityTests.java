@@ -4,10 +4,13 @@ import com.example.useraccountservice.entity.User;
 import com.example.useraccountservice.kafka.service.AccountEventPublisher;
 import com.example.useraccountservice.repository.UserRepository;
 import com.jayway.jsonpath.JsonPath;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -15,15 +18,20 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -36,6 +44,10 @@ class Phase0aWebAndSecurityTests {
     @Container
     static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:17-alpine");
 
+    @Container
+    static GenericContainer<?> redis = new GenericContainer<>(DockerImageName.parse("redis:7.4-alpine"))
+            .withExposedPorts(6379);
+
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", postgres::getJdbcUrl);
@@ -44,6 +56,8 @@ class Phase0aWebAndSecurityTests {
         registry.add("spring.liquibase.user", postgres::getUsername);
         registry.add("spring.liquibase.password", postgres::getPassword);
         registry.add("spring.liquibase.contexts", () -> "test");
+        registry.add("spring.data.redis.host", redis::getHost);
+        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
         registry.add("app.bootstrap.admin.email", () -> "admin@novabank.local");
         registry.add("app.bootstrap.admin.password", () -> "StrongBootstrapPass!2026");
     }
@@ -54,8 +68,19 @@ class Phase0aWebAndSecurityTests {
     @Autowired
     private UserRepository userRepository;
 
+    @Autowired
+    private StringRedisTemplate redisTemplate;
+
     @MockitoBean
     private AccountEventPublisher accountEventPublisher;
+
+    @BeforeEach
+    void clearRedis() {
+        var keys = redisTemplate.keys("*");
+        if (keys != null && !keys.isEmpty()) {
+            redisTemplate.delete(keys);
+        }
+    }
 
     @Test
     void registerWithAdminRoleAndRolesArrayAlwaysAssignsCustomerOnly() throws Exception {
@@ -70,11 +95,14 @@ class Phase0aWebAndSecurityTests {
                 }
                 """;
 
+        // KI-84 & KI-91: register returns 201 with token=null, no Set-Cookie, and strictly CUSTOMER role
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body))
                 .andExpect(status().isCreated())
+                .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE))
                 .andExpect(jsonPath("$.statusCode").value(201))
+                .andExpect(jsonPath("$.data.token").value(nullValue()))
                 .andExpect(jsonPath("$.data.user.email").value("privilegetest@novabank.local"))
                 .andExpect(jsonPath("$.data.user.roles", hasSize(1)))
                 .andExpect(jsonPath("$.data.user.roles[0].name").value("CUSTOMER"));
@@ -85,7 +113,6 @@ class Phase0aWebAndSecurityTests {
 
     @Test
     void registerRejectsInvalidEmailShortPasswordMissingPasswordAndTooLongUtf8Password() throws Exception {
-        // Invalid email + short password
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -96,7 +123,6 @@ class Phase0aWebAndSecurityTests {
                 .andExpect(jsonPath("$.data.email").exists())
                 .andExpect(jsonPath("$.data.password").exists());
 
-        // Missing password
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -106,7 +132,6 @@ class Phase0aWebAndSecurityTests {
                 .andExpect(jsonPath("$.statusCode").value(400))
                 .andExpect(jsonPath("$.data.password").exists());
 
-        // > 72 ASCII bytes (73 bytes)
         String longPassword = "a".repeat(73);
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -115,7 +140,6 @@ class Phase0aWebAndSecurityTests {
                 .andExpect(jsonPath("$.statusCode").value(400))
                 .andExpect(jsonPath("$.data.password").exists());
 
-        // 37 chars but 74 UTF-8 bytes (> 72-byte BCrypt limit) -> rejected by Bean Validation
         String multiByteLongPassword = "\u00e9".repeat(37);
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -156,12 +180,14 @@ class Phase0aWebAndSecurityTests {
 
     @Test
     void loginWithUnknownEmailAndWrongPasswordReturnIdenticalStatusAndMessage() throws Exception {
+        // KI-86: invalid login status updated from 400 to 401 with WWW-Authenticate: Bearer
         MvcResult unknownEmailResult = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"email":"nobody@novabank.local","password":"WrongPassword123!"}
                                 """))
-                .andExpect(status().isBadRequest())
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string(HttpHeaders.WWW_AUTHENTICATE, "Bearer"))
                 .andReturn();
 
         MvcResult wrongPasswordResult = mockMvc.perform(post("/api/auth/login")
@@ -169,7 +195,8 @@ class Phase0aWebAndSecurityTests {
                         .content("""
                                 {"email":"alice@novabank.local","password":"WrongPassword123!"}
                                 """))
-                .andExpect(status().isBadRequest())
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string(HttpHeaders.WWW_AUTHENTICATE, "Bearer"))
                 .andReturn();
 
         String unknownBody = unknownEmailResult.getResponse().getContentAsString();
@@ -190,14 +217,19 @@ class Phase0aWebAndSecurityTests {
         mockMvc.perform(get("/api/users/admin/all")
                         .header("Authorization", "Bearer " + aliceToken))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.statusCode").value(403));
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.statusCode").value(403))
+                .andExpect(jsonPath("$.message").value("Access denied"));
     }
 
     @Test
     void missingTokenOnProtectedEndpointReturns401() throws Exception {
         mockMvc.perform(get("/api/users/me"))
                 .andExpect(status().isUnauthorized())
-                .andExpect(jsonPath("$.statusCode").value(401));
+                .andExpect(header().string(HttpHeaders.WWW_AUTHENTICATE, "Bearer"))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.statusCode").value(401))
+                .andExpect(jsonPath("$.message").value("Unauthorized"));
     }
 
     @Test
@@ -205,7 +237,10 @@ class Phase0aWebAndSecurityTests {
         mockMvc.perform(get("/api/users/me")
                         .header("Authorization", "Bearer invalid.jwt.token"))
                 .andExpect(status().isUnauthorized())
-                .andExpect(jsonPath("$.statusCode").value(401));
+                .andExpect(header().string(HttpHeaders.WWW_AUTHENTICATE, "Bearer"))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.statusCode").value(401))
+                .andExpect(jsonPath("$.message").value("Unauthorized"));
     }
 
     @Test
@@ -220,7 +255,10 @@ class Phase0aWebAndSecurityTests {
 
     @Test
     void unexposedActuatorEndpointReturns404() throws Exception {
-        mockMvc.perform(get("/actuator/env"))
+        String adminToken = loginAndGetToken("admin@novabank.local", "StrongBootstrapPass!2026");
+
+        mockMvc.perform(get("/actuator/env")
+                        .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.statusCode").value(404));
     }

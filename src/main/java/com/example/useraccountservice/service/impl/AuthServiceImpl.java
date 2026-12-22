@@ -2,22 +2,32 @@ package com.example.useraccountservice.service.impl;
 
 import com.example.useraccountservice.dto.*;
 import com.example.useraccountservice.entity.Account;
+import com.example.useraccountservice.entity.RefreshToken;
 import com.example.useraccountservice.entity.Role;
 import com.example.useraccountservice.entity.User;
 import com.example.useraccountservice.enums.AccountStatus;
 import com.example.useraccountservice.enums.AccountType;
 import com.example.useraccountservice.exceptions.BadRequestException;
+import com.example.useraccountservice.exceptions.ForbiddenException;
+import com.example.useraccountservice.exceptions.TooManyRequestsException;
+import com.example.useraccountservice.exceptions.UnauthorizedException;
 import com.example.useraccountservice.kafka.service.AccountEventPublisher;
 import com.example.useraccountservice.repository.AccountRepository;
+import com.example.useraccountservice.repository.RefreshTokenRepository;
 import com.example.useraccountservice.repository.RoleRepository;
 import com.example.useraccountservice.repository.UserRepository;
+import com.example.useraccountservice.security.AuthenticatedUser;
+import com.example.useraccountservice.security.HashUtils;
 import com.example.useraccountservice.security.JwtService;
+import com.example.useraccountservice.security.LoginAttemptStore;
+import com.example.useraccountservice.security.TokenDenylist;
 import com.example.useraccountservice.service.AuthService;
 import com.novabank.contracts.enums.Currency;
 import com.novabank.contracts.events.UserRegistrationEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.modelmapper.ModelMapper;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -25,11 +35,14 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 @Service
@@ -39,16 +52,23 @@ public class AuthServiceImpl implements AuthService {
 
     private static final int BCRYPT_MAX_PASSWORD_BYTES = 72;
     private static final String INVALID_CREDENTIALS_MESSAGE = "Invalid email or password";
+    private static final String ACCOUNT_LOCKED_MESSAGE = "Too many failed login attempts. Please try again later.";
     private static final String DUMMY_BCRYPT_HASH =
             "$2a$10$dXJ3SW6G7P50lGmMkkmwe.20cQQubK3.HZWzG3YB1tlRy.fqvM/BG";
 
     private final UserRepository userRepository;
     private final AccountRepository accountRepository;
     private final RoleRepository roleRepository;
+    private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
+    private final LoginAttemptStore loginAttemptStore;
+    private final TokenDenylist tokenDenylist;
     private final ModelMapper modelMapper;
     private final AccountEventPublisher accountEventPublisher;
+
+    @Value("${jwt.refresh-expiration:604800000}")
+    private long refreshExpirationMs;
 
     @Override
     @Transactional
@@ -113,6 +133,7 @@ public class AuthServiceImpl implements AuthService {
 
         UserDTO userDTO = modelMapper.map(savedUser, UserDTO.class);
 
+        // KI-84: register returns 201 with token=null and no refresh cookie
         AuthResponse authResponse = AuthResponse.builder()
                 .user(userDTO)
                 .build();
@@ -121,48 +142,179 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
-    @Transactional(readOnly = true)
-    public ApiResponse<AuthResponse> loginUser(LoginRequest loginRequest) {
+    @Transactional
+    public AuthSessionResult loginUser(LoginRequest loginRequest) {
         String normalizedEmail = loginRequest.getEmail().trim().toLowerCase(Locale.ROOT);
+        String emailHash = HashUtils.sha256Hex(normalizedEmail);
         String rawPassword = loginRequest.getPassword();
 
+        // Fail-closed lockout check via Redis (throws 503 if Redis is down, 429 if locked)
+        Optional<Long> existingLockout = loginAttemptStore.getLockoutRemainingSeconds(emailHash);
+        if (existingLockout.isPresent()) {
+            throw new TooManyRequestsException(ACCOUNT_LOCKED_MESSAGE, existingLockout.get());
+        }
+
         if (rawPassword.getBytes(StandardCharsets.UTF_8).length > BCRYPT_MAX_PASSWORD_BYTES) {
-            throw new BadRequestException(INVALID_CREDENTIALS_MESSAGE);
+            recordFailureOrThrowLockout(emailHash);
+            throw new UnauthorizedException(INVALID_CREDENTIALS_MESSAGE);
         }
 
         Optional<User> userOpt = userRepository.findByEmail(normalizedEmail);
         if (userOpt.isEmpty()) {
             // Equalize timing for unknown emails vs wrong passwords (no user enumeration)
             passwordEncoder.matches(rawPassword, DUMMY_BCRYPT_HASH);
-            throw new BadRequestException(INVALID_CREDENTIALS_MESSAGE);
+            recordFailureOrThrowLockout(emailHash);
+            throw new UnauthorizedException(INVALID_CREDENTIALS_MESSAGE);
         }
 
         User user = userOpt.get();
         if (!passwordEncoder.matches(rawPassword, user.getPassword())) {
-            throw new BadRequestException(INVALID_CREDENTIALS_MESSAGE);
+            recordFailureOrThrowLockout(emailHash);
+            throw new UnauthorizedException(INVALID_CREDENTIALS_MESSAGE);
         }
+
+        // Password verified: clear failed attempt counter before checking account enabled status
+        loginAttemptStore.resetAttempts(emailHash);
+
         if (!user.isEnabled()) {
-            throw new BadRequestException("User is disabled");
+            throw new ForbiddenException("User is disabled");
         }
 
         List<String> roles = user.getRoles().stream()
                 .map(Role::getName)
                 .toList();
 
-        String token = jwtService.generateToken(user.getEmail(), roles);
+        String accessToken = jwtService.generateAccessToken(user.getId(), user.getEmail(), roles);
+        String rawRefreshToken = issueNewRefreshToken(user, UUID.randomUUID().toString());
 
         UserDTO userDTO = modelMapper.map(user, UserDTO.class);
-
         AuthResponse authResponse = AuthResponse.builder()
-                .token(token)
+                .token(accessToken)
                 .user(userDTO)
                 .build();
 
-        return new ApiResponse<>(
+        ApiResponse<AuthResponse> apiResponse = new ApiResponse<>(
                 HttpStatus.OK.value(),
                 "login successful",
                 authResponse
         );
+        return new AuthSessionResult(apiResponse, rawRefreshToken);
+    }
+
+    @Override
+    @Transactional(noRollbackFor = {UnauthorizedException.class, ForbiddenException.class})
+    public AuthSessionResult refreshSession(String rawRefreshToken) {
+        if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
+            throw new UnauthorizedException("Refresh token is missing");
+        }
+
+        String tokenHash = HashUtils.sha256Hex(rawRefreshToken);
+        RefreshToken existing = refreshTokenRepository.findByTokenHash(tokenHash)
+                .orElseThrow(() -> new UnauthorizedException("Invalid refresh token"));
+
+        Instant now = Instant.now();
+
+        // Reuse detection: presenting an already revoked refresh token revokes the entire token family
+        if (existing.getRevokedAt() != null) {
+            refreshTokenRepository.revokeFamily(existing.getFamilyId(), now);
+            log.warn("Refresh token reuse detected; revoked token family");
+            throw new UnauthorizedException("Refresh token has been revoked");
+        }
+
+        if (!existing.getExpiresAt().isAfter(now)) {
+            existing.setRevokedAt(now);
+            refreshTokenRepository.save(existing);
+            throw new UnauthorizedException("Refresh token has expired");
+        }
+
+        User user = existing.getUser();
+        if (!user.isEnabled()) {
+            refreshTokenRepository.revokeAllActiveByUserId(user.getId(), now);
+            throw new ForbiddenException("User is disabled");
+        }
+
+        // Rotate refresh token within the same family
+        String newRawRefreshToken = HashUtils.generateRandomToken256Bit();
+        RefreshToken rotated = RefreshToken.builder()
+                .user(user)
+                .familyId(existing.getFamilyId())
+                .tokenHash(HashUtils.sha256Hex(newRawRefreshToken))
+                .expiresAt(now.plusMillis(refreshExpirationMs))
+                .createdAt(now)
+                .build();
+        RefreshToken savedRotated = refreshTokenRepository.save(rotated);
+
+        existing.setRevokedAt(now);
+        existing.setReplacedBy(savedRotated.getId());
+        refreshTokenRepository.save(existing);
+
+        List<String> roles = user.getRoles().stream()
+                .map(Role::getName)
+                .toList();
+
+        String newAccessToken = jwtService.generateAccessToken(user.getId(), user.getEmail(), roles);
+        UserDTO userDTO = modelMapper.map(user, UserDTO.class);
+
+        AuthResponse authResponse = AuthResponse.builder()
+                .token(newAccessToken)
+                .user(userDTO)
+                .build();
+
+        return new AuthSessionResult(
+                new ApiResponse<>(HttpStatus.OK.value(), "Token refreshed successfully", authResponse),
+                newRawRefreshToken
+        );
+    }
+
+    @Override
+    @Transactional
+    public ApiResponse<Void> logout(String rawRefreshToken, String authorizationHeader) {
+        Instant now = Instant.now();
+
+        if (rawRefreshToken != null && !rawRefreshToken.isBlank()) {
+            String tokenHash = HashUtils.sha256Hex(rawRefreshToken);
+            refreshTokenRepository.findByTokenHash(tokenHash)
+                    .ifPresent(rt -> refreshTokenRepository.revokeFamily(rt.getFamilyId(), now));
+        }
+
+        if (authorizationHeader != null && authorizationHeader.startsWith("Bearer ")) {
+            String accessToken = authorizationHeader.substring(7).trim();
+            if (!accessToken.isEmpty()) {
+                try {
+                    AuthenticatedUser principal = jwtService.parseAndVerifyAccessToken(accessToken);
+                    Duration remaining = Duration.between(now, principal.expiresAt());
+                    if (!remaining.isZero() && !remaining.isNegative()) {
+                        tokenDenylist.denyJti(principal.jti(), remaining);
+                    }
+                } catch (Exception ex) {
+                    // Logout must still succeed and revoke refresh family even if access token is expired/invalid
+                    log.debug("Skipped access token denylist on logout (errorType={})", ex.getClass().getSimpleName());
+                }
+            }
+        }
+
+        return new ApiResponse<>(HttpStatus.OK.value(), "Logged out successfully", null);
+    }
+
+    private void recordFailureOrThrowLockout(String emailHash) {
+        Optional<Long> lockoutSeconds = loginAttemptStore.recordFailedAttempt(emailHash);
+        if (lockoutSeconds.isPresent()) {
+            throw new TooManyRequestsException(ACCOUNT_LOCKED_MESSAGE, lockoutSeconds.get());
+        }
+    }
+
+    private String issueNewRefreshToken(User user, String familyId) {
+        String rawToken = HashUtils.generateRandomToken256Bit();
+        Instant now = Instant.now();
+        RefreshToken entity = RefreshToken.builder()
+                .user(user)
+                .familyId(familyId)
+                .tokenHash(HashUtils.sha256Hex(rawToken))
+                .expiresAt(now.plusMillis(refreshExpirationMs))
+                .createdAt(now)
+                .build();
+        refreshTokenRepository.save(entity);
+        return rawToken;
     }
 
     private String generateUniqueAccountNumber() {

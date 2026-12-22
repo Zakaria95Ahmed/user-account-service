@@ -6,7 +6,10 @@ import com.example.useraccountservice.entity.User;
 import com.example.useraccountservice.exceptions.BadRequestException;
 import com.example.useraccountservice.exceptions.NotFoundException;
 import com.example.useraccountservice.repository.AccountRepository;
+import com.example.useraccountservice.repository.RefreshTokenRepository;
 import com.example.useraccountservice.repository.UserRepository;
+import com.example.useraccountservice.security.JwtService;
+import com.example.useraccountservice.security.TokenDenylist;
 import com.example.useraccountservice.service.UserService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -20,6 +23,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.Locale;
 import java.util.Objects;
 
@@ -30,6 +34,9 @@ public class UserServiceImpl implements UserService {
 
     private final UserRepository userRepository;
     private final AccountRepository accountRepository;
+    private final RefreshTokenRepository refreshTokenRepository;
+    private final TokenDenylist tokenDenylist;
+    private final JwtService jwtService;
     private final ModelMapper modelMapper;
 
     @Override
@@ -146,6 +153,13 @@ public class UserServiceImpl implements UserService {
 
         user.setEnabled(!user.isEnabled());
         userRepository.save(user);
+
+        if (!user.isEnabled()) {
+            refreshTokenRepository.revokeAllActiveByUserId(user.getId(), Instant.now());
+            tokenDenylist.denyUser(user.getId(), jwtService.getAccessTokenTtl());
+        } else {
+            tokenDenylist.clearUserDenial(user.getId());
+        }
 
         String status = user.isEnabled() ? "Enabled" : "Disabled";
         log.info("User status changed to {}", status);

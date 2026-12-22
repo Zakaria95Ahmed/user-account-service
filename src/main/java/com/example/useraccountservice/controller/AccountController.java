@@ -1,7 +1,7 @@
 package com.example.useraccountservice.controller;
 
-
 import com.example.useraccountservice.dto.AccountDTO;
+import com.example.useraccountservice.dto.AccountLookupDTO;
 import com.example.useraccountservice.dto.ApiResponse;
 import com.example.useraccountservice.service.AccountService;
 import lombok.RequiredArgsConstructor;
@@ -18,10 +18,16 @@ public class AccountController {
 
     private final AccountService accountService;
 
-
     @GetMapping("/me")
     public ResponseEntity<ApiResponse<AccountDTO>> getMyAccount() {
         return ResponseEntity.ok(accountService.getMyAccount());
+    }
+
+    @GetMapping("/lookup/{accountNumber}")
+    public ResponseEntity<ApiResponse<AccountLookupDTO>> lookupAccount(
+            @PathVariable String accountNumber
+    ) {
+        return ResponseEntity.ok(accountService.lookupAccount(accountNumber));
     }
 
     @GetMapping("/{accountNumber}")
@@ -31,12 +37,3 @@ public class AccountController {
         return ResponseEntity.ok(accountService.getAccountNumber(accountNumber));
     }
 }
-
-
-
-
-
-
-
-
-

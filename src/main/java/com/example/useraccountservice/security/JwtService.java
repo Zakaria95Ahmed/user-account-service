@@ -1,83 +1,122 @@
 package com.example.useraccountservice.security;
 
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.Jws;
+import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.security.Keys;
-import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import javax.crypto.SecretKey;
-import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Date;
 import java.util.List;
-import java.util.function.Function;
+import java.util.Objects;
+import java.util.UUID;
 
 @Service
 public class JwtService {
 
-    @Value("${jwt.secret}")
-    private String SECRET_KEY;
+    private static final String REQUIRED_ALGORITHM = "RS256";
 
-    @Value("${jwt.expiration}")
-    private long EXPIRATION_TIME;
+    private final JwtKeyProvider keyProvider;
+    private final String issuer;
+    private final long expirationMs;
 
-    private SecretKey key;
-
-    @PostConstruct
-    public void init() {
-        this.key = Keys.hmacShaKeyFor(SECRET_KEY.getBytes(StandardCharsets.UTF_8));
+    public JwtService(
+            JwtKeyProvider keyProvider,
+            @Value("${jwt.issuer}") String issuer,
+            @Value("${jwt.expiration}") long expirationMs
+    ) {
+        if (issuer == null || issuer.isBlank()) {
+            throw new IllegalStateException("jwt.issuer must be non-blank");
+        }
+        if (expirationMs <= 0) {
+            throw new IllegalStateException("jwt.expiration must be positive");
+        }
+        this.keyProvider = keyProvider;
+        this.issuer = issuer;
+        this.expirationMs = expirationMs;
     }
 
+    public String generateAccessToken(Long userId, String email, List<String> roles) {
+        Instant now = Instant.now();
+        Instant expiresAt = now.plusMillis(expirationMs);
+        String jti = UUID.randomUUID().toString();
 
-    public String generateToken(String username, List<String> roles) {
         return Jwts.builder()
-                .subject(username)
+                .header()
+                    .type("JWT")
+                    .keyId(keyProvider.getKid())
+                .and()
+                .id(jti)
+                .issuer(issuer)
+                .subject(email)
+                .claim("userId", userId)
                 .claim("roles", roles)
-                .issuedAt(new Date(System.currentTimeMillis()))
-                .expiration(new Date(System.currentTimeMillis() + EXPIRATION_TIME))
-                .signWith(key, Jwts.SIG.HS512)
+                .issuedAt(Date.from(now))
+                .expiration(Date.from(expiresAt))
+                .signWith(keyProvider.getPrivateKey(), Jwts.SIG.RS256)
                 .compact();
     }
 
-    public String extractUsername(String token) {
-        return extractClaims(token, Claims::getSubject);
-    }
+    public AuthenticatedUser parseAndVerifyAccessToken(String token) {
+        if (token == null || token.isBlank()) {
+            throw new JwtException("Token is blank");
+        }
 
-    private <T> T extractClaims(String token, Function<Claims, T> claimsTFunction) {
-        final Claims claims = extractAllClaims(token);
-        return claimsTFunction.apply(claims);
-    }
-
-    private Claims extractAllClaims(String token) {
-        return Jwts.parser()
-                .verifyWith(key)
+        // Verify locally with RSA public key (rejects alg=none, HS256-with-public-key, expired, tampered, wrong issuer)
+        Jws<Claims> jws = Jwts.parser()
+                .verifyWith(keyProvider.getPublicKey())
+                .requireIssuer(issuer)
                 .build()
-                .parseSignedClaims(token)
-                .getPayload();
+                .parseSignedClaims(token);
 
+        String alg = jws.getHeader().getAlgorithm();
+        if (!REQUIRED_ALGORITHM.equals(alg)) {
+            throw new JwtException("Unsupported JWT algorithm");
+        }
+
+        Claims claims = jws.getPayload();
+        String subject = claims.getSubject();
+        String jti = claims.getId();
+        Number userIdNumber = claims.get("userId", Number.class);
+        Date expiration = claims.getExpiration();
+
+        if (subject == null || subject.isBlank()
+                || jti == null || jti.isBlank()
+                || userIdNumber == null
+                || expiration == null) {
+            throw new JwtException("Missing required JWT claims");
+        }
+
+        List<?> rawRoles = claims.get("roles", List.class);
+        List<String> roles = rawRoles == null
+                ? List.of()
+                : rawRoles.stream()
+                        .filter(Objects::nonNull)
+                        .map(Object::toString)
+                        .filter(r -> !r.isBlank())
+                        .toList();
+
+        return new AuthenticatedUser(
+                userIdNumber.longValue(),
+                subject,
+                roles,
+                jti,
+                expiration.toInstant()
+        );
     }
 
-    private boolean isTokenExpired(String token){
-        return extractClaims(token, Claims::getExpiration).before(new Date());
+    public Duration getAccessTokenTtl() {
+        return Duration.ofMillis(expirationMs);
     }
 
-    public boolean isTokenValid(String token, String username){
-        final String extractedUsername = extractUsername(token);
-        return (extractedUsername.equals(username) && !isTokenExpired(token));
+    public String getIssuer() {
+        return issuer;
     }
 
+    public String getKid() {
+        return keyProvider.getKid();
+    }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
