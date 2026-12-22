@@ -95,7 +95,7 @@ class Phase0aWebAndSecurityTests {
                 }
                 """;
 
-        // KI-84 & KI-91: register returns 201 with token=null, no Set-Cookie, and strictly CUSTOMER role
+        // KI-84: register returns 201 with token=null, no Set-Cookie, and strictly CUSTOMER role
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body))
@@ -180,7 +180,7 @@ class Phase0aWebAndSecurityTests {
 
     @Test
     void loginWithUnknownEmailAndWrongPasswordReturnIdenticalStatusAndMessage() throws Exception {
-        // KI-86: invalid login status updated from 400 to 401 with WWW-Authenticate: Bearer
+        // KI-85: invalid login status updated from 400 to 401 with WWW-Authenticate: Bearer
         MvcResult unknownEmailResult = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -269,7 +269,29 @@ class Phase0aWebAndSecurityTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{invalid-json"))
                 .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(jsonPath("$.statusCode").value(400));
+    }
+
+    @Test
+    void unsupportedMediaTypeReturns415WithJsonApiResponse() throws Exception {
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.TEXT_PLAIN)
+                        .content("email=alice@novabank.local&password=password"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.statusCode").value(415))
+                .andExpect(jsonPath("$.message").value("Unsupported media type"));
+    }
+
+    @Test
+    void notAcceptableMediaTypeReturns406WithJsonApiResponse() throws Exception {
+        mockMvc.perform(get("/api/auth/hello")
+                        .accept(MediaType.TEXT_PLAIN))
+                .andExpect(status().isNotAcceptable())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.statusCode").value(406))
+                .andExpect(jsonPath("$.message").value("Not acceptable"));
     }
 
     private String loginAndGetToken(String email, String password) throws Exception {

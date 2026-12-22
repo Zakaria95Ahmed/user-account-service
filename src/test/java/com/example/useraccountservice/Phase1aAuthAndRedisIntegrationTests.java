@@ -180,7 +180,6 @@ class Phase1aAuthAndRedisIntegrationTests {
 
     @Test
     void fiveConsecutiveFailedLoginsLockOutBothExistingAndUnknownEmailWith429AndRetryAfter() throws Exception {
-        // 1) Existing email: 4 failures -> 401, 5th -> 429 + Retry-After
         for (int i = 1; i <= 4; i++) {
             mockMvc.perform(post("/api/auth/login")
                             .contentType(MediaType.APPLICATION_JSON)
@@ -200,12 +199,10 @@ class Phase1aAuthAndRedisIntegrationTests {
         long retryAfter = Long.parseLong(fifthBob.getResponse().getHeader(HttpHeaders.RETRY_AFTER));
         assertThat(retryAfter).isBetween(1L, 900L);
 
-        // Redis key uses SHA-256 of lowercase email (no plaintext email in keys)
         String bobHash = HashUtils.sha256Hex("bob@novabank.local");
         assertThat(redisTemplate.hasKey("auth:login:lock:" + bobHash)).isTrue();
         assertThat(redisTemplate.keys("*bob@novabank.local*")).isEmpty();
 
-        // Even correct password is rejected with 429 while locked out
         mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"bob@novabank.local\",\"password\":\"password\"}"))
@@ -213,7 +210,6 @@ class Phase1aAuthAndRedisIntegrationTests {
                 .andExpect(header().exists(HttpHeaders.RETRY_AFTER))
                 .andExpect(jsonPath("$.statusCode").value(429));
 
-        // 2) Unknown email also locks out at 5th attempt
         for (int i = 1; i <= 4; i++) {
             mockMvc.perform(post("/api/auth/login")
                             .contentType(MediaType.APPLICATION_JSON)
@@ -240,11 +236,9 @@ class Phase1aAuthAndRedisIntegrationTests {
         }
         assertThat(redisTemplate.opsForValue().get("auth:login:attempts:" + aliceHash)).isEqualTo("4");
 
-        // Successful login resets counter
         login("alice@novabank.local", "password");
         assertThat(redisTemplate.hasKey("auth:login:attempts:" + aliceHash)).isFalse();
 
-        // Next wrong password is attempt #1 (401), not lockout (429)
         mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"alice@novabank.local\",\"password\":\"wrong\"}"))
@@ -263,13 +257,11 @@ class Phase1aAuthAndRedisIntegrationTests {
                 .contains("Secure")
                 .contains("Max-Age=604800");
 
-        // Stored in DB as SHA-256 hash only (raw token never stored)
         String firstHash = HashUtils.sha256Hex(login.rawRefreshToken());
         RefreshToken firstRow = refreshTokenRepository.findByTokenHash(firstHash).orElseThrow();
         assertThat(firstRow.getTokenHash()).isEqualTo(firstHash).isNotEqualTo(login.rawRefreshToken());
         assertThat(firstRow.getRevokedAt()).isNull();
 
-        // Sending refresh token in JSON body without cookie must fail with 401
         mockMvc.perform(post("/api/auth/refresh")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"refreshToken\":\"" + login.rawRefreshToken() + "\"}"))
@@ -277,7 +269,6 @@ class Phase1aAuthAndRedisIntegrationTests {
                 .andExpect(header().string(HttpHeaders.WWW_AUTHENTICATE, "Bearer"))
                 .andExpect(jsonPath("$.statusCode").value(401));
 
-        // Valid cookie rotates refresh token and issues a new access token
         MvcResult refreshResult = mockMvc.perform(post("/api/auth/refresh")
                         .cookie(new Cookie(RefreshCookieService.REFRESH_COOKIE_NAME, login.rawRefreshToken())))
                 .andExpect(status().isOk())
@@ -300,7 +291,6 @@ class Phase1aAuthAndRedisIntegrationTests {
         assertThat(newRow.getFamilyId()).isEqualTo(oldReloaded.getFamilyId());
         assertThat(newRow.getRevokedAt()).isNull();
 
-        // New access token works on protected endpoint
         mockMvc.perform(get("/api/users/me")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + newAccessToken))
                 .andExpect(status().isOk());
@@ -312,14 +302,12 @@ class Phase1aAuthAndRedisIntegrationTests {
         String r1 = login.rawRefreshToken();
         String familyId = refreshTokenRepository.findByTokenHash(HashUtils.sha256Hex(r1)).orElseThrow().getFamilyId();
 
-        // Rotate R1 -> R2
         MvcResult rotatedResult = mockMvc.perform(post("/api/auth/refresh")
                         .cookie(new Cookie(RefreshCookieService.REFRESH_COOKIE_NAME, r1)))
                 .andExpect(status().isOk())
                 .andReturn();
         String r2 = extractCookieValue(rotatedResult.getResponse().getHeader(HttpHeaders.SET_COOKIE));
 
-        // Reuse revoked R1 -> 401 and entire family revoked in DB
         mockMvc.perform(post("/api/auth/refresh")
                         .cookie(new Cookie(RefreshCookieService.REFRESH_COOKIE_NAME, r1)))
                 .andExpect(status().isUnauthorized())
@@ -328,7 +316,6 @@ class Phase1aAuthAndRedisIntegrationTests {
 
         assertThat(refreshTokenRepository.countByFamilyIdAndRevokedAtIsNull(familyId)).isZero();
 
-        // Even the newer R2 in the same family is now rejected
         mockMvc.perform(post("/api/auth/refresh")
                         .cookie(new Cookie(RefreshCookieService.REFRESH_COOKIE_NAME, r2)))
                 .andExpect(status().isUnauthorized())
@@ -336,16 +323,52 @@ class Phase1aAuthAndRedisIntegrationTests {
     }
 
     @Test
+    void expiredRefreshTokenReturns401AndPersistsRevokedAt() throws Exception {
+        User alice = userRepository.findByEmail("alice@novabank.local").orElseThrow();
+        String rawExpired = HashUtils.generateRandomToken256Bit();
+        String hash = HashUtils.sha256Hex(rawExpired);
+        Instant now = Instant.now();
+
+        refreshTokenRepository.saveAndFlush(RefreshToken.builder()
+                .user(alice)
+                .familyId(UUID.randomUUID().toString())
+                .tokenHash(hash)
+                .expiresAt(now.minusSeconds(60))
+                .createdAt(now.minusSeconds(3600))
+                .build());
+
+        mockMvc.perform(post("/api/auth/refresh")
+                        .cookie(new Cookie(RefreshCookieService.REFRESH_COOKIE_NAME, rawExpired)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string(HttpHeaders.WWW_AUTHENTICATE, "Bearer"))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.statusCode").value(401))
+                .andExpect(jsonPath("$.message").value("Refresh token has expired"));
+
+        RefreshToken reloaded = refreshTokenRepository.findByTokenHash(hash).orElseThrow();
+        assertThat(reloaded.getRevokedAt()).isNotNull();
+    }
+
+    @Test
+    void unknownRefreshTokenReturns401() throws Exception {
+        mockMvc.perform(post("/api/auth/refresh")
+                        .cookie(new Cookie(RefreshCookieService.REFRESH_COOKIE_NAME, "non-existent-refresh-token-value")))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string(HttpHeaders.WWW_AUTHENTICATE, "Bearer"))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.statusCode").value(401))
+                .andExpect(jsonPath("$.message").value("Invalid refresh token"));
+    }
+
+    @Test
     void logoutRevokesRefreshFamilyDenylistsAccessTokenJtiAndClearsCookie() throws Exception {
         LoginOutcome login = login("alice@novabank.local", "password");
         String jti = JsonPath.read(decodeSegment(login.accessToken(), 1), "$.jti");
 
-        // Access token valid before logout
         mockMvc.perform(get("/api/users/me")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + login.accessToken()))
                 .andExpect(status().isOk());
 
-        // Logout with refresh cookie + Authorization header
         MvcResult logoutResult = mockMvc.perform(post("/api/auth/logout")
                         .cookie(new Cookie(RefreshCookieService.REFRESH_COOKIE_NAME, login.rawRefreshToken()))
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + login.accessToken()))
@@ -361,19 +384,33 @@ class Phase1aAuthAndRedisIntegrationTests {
                 .contains("HttpOnly")
                 .contains("Path=/api/auth");
 
-        // JTI is denylisted in Redis
         assertThat(redisTemplate.hasKey("denylist:jti:" + jti)).isTrue();
 
-        // Access token is now rejected immediately
         mockMvc.perform(get("/api/users/me")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + login.accessToken()))
                 .andExpect(status().isUnauthorized())
                 .andExpect(header().string(HttpHeaders.WWW_AUTHENTICATE, "Bearer"));
 
-        // Refresh token is revoked
         mockMvc.perform(post("/api/auth/refresh")
                         .cookie(new Cookie(RefreshCookieService.REFRESH_COOKIE_NAME, login.rawRefreshToken())))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void logoutWithoutCookieOrAuthorizationReturns200AndClearsCookie() throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/auth/logout"))
+                .andExpect(status().isOk())
+                .andExpect(header().exists(HttpHeaders.SET_COOKIE))
+                .andExpect(jsonPath("$.statusCode").value(200))
+                .andExpect(jsonPath("$.message").value("Logged out successfully"))
+                .andReturn();
+
+        String clearedCookie = result.getResponse().getHeader(HttpHeaders.SET_COOKIE);
+        assertThat(clearedCookie)
+                .contains("refresh_token=")
+                .contains("Max-Age=0")
+                .contains("HttpOnly")
+                .contains("Path=/api/auth");
     }
 
     @Test
@@ -382,7 +419,6 @@ class Phase1aAuthAndRedisIntegrationTests {
         LoginOutcome aliceSession = login("alice@novabank.local", "password");
         LoginOutcome adminSession = login("admin@novabank.local", "StrongBootstrapPass!2026");
 
-        // Admin disables Alice
         mockMvc.perform(patch("/api/users/admin/toggle-status/" + alice.getId())
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminSession.accessToken()))
                 .andExpect(status().isOk())
@@ -391,16 +427,36 @@ class Phase1aAuthAndRedisIntegrationTests {
         assertThat(refreshTokenRepository.countByUserIdAndRevokedAtIsNull(alice.getId())).isZero();
         assertThat(redisTemplate.hasKey("denylist:user:" + alice.getId())).isTrue();
 
-        // Existing access token rejected with 401
         mockMvc.perform(get("/api/users/me")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceSession.accessToken()))
                 .andExpect(status().isUnauthorized())
                 .andExpect(header().string(HttpHeaders.WWW_AUTHENTICATE, "Bearer"));
 
-        // Existing refresh token rejected with 401
+        // Note: toggle-status already revoked the refresh token, so this hits the revoked-token (401) path
         mockMvc.perform(post("/api/auth/refresh")
                         .cookie(new Cookie(RefreshCookieService.REFRESH_COOKIE_NAME, aliceSession.rawRefreshToken())))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void refreshWithActiveTokenForDisabledUserReturns403AndRevokesAllActiveTokens() throws Exception {
+        User bob = userRepository.findByEmail("bob@novabank.local").orElseThrow();
+        LoginOutcome firstSession = login("bob@novabank.local", "password");
+        login("bob@novabank.local", "password");
+        assertThat(refreshTokenRepository.countByUserIdAndRevokedAtIsNull(bob.getId())).isEqualTo(2L);
+
+        // Disable user directly while active (unrevoked) refresh tokens still exist
+        bob.setEnabled(false);
+        userRepository.saveAndFlush(bob);
+
+        mockMvc.perform(post("/api/auth/refresh")
+                        .cookie(new Cookie(RefreshCookieService.REFRESH_COOKIE_NAME, firstSession.rawRefreshToken())))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.statusCode").value(403))
+                .andExpect(jsonPath("$.message").value("User is disabled"));
+
+        assertThat(refreshTokenRepository.countByUserIdAndRevokedAtIsNull(bob.getId())).isZero();
     }
 
     @Test
@@ -409,7 +465,6 @@ class Phase1aAuthAndRedisIntegrationTests {
         bob.setEnabled(false);
         userRepository.saveAndFlush(bob);
 
-        // Wrong password for disabled user -> 401 (does not leak disabled status)
         mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"bob@novabank.local\",\"password\":\"wrong\"}"))
@@ -417,7 +472,6 @@ class Phase1aAuthAndRedisIntegrationTests {
                 .andExpect(header().string(HttpHeaders.WWW_AUTHENTICATE, "Bearer"))
                 .andExpect(jsonPath("$.statusCode").value(401));
 
-        // Correct password for disabled user -> 403
         mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"bob@novabank.local\",\"password\":\"password\"}"))

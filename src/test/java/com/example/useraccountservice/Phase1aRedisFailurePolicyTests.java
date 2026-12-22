@@ -4,6 +4,7 @@ import com.example.useraccountservice.entity.User;
 import com.example.useraccountservice.kafka.service.AccountEventPublisher;
 import com.example.useraccountservice.repository.UserRepository;
 import com.example.useraccountservice.security.JwtService;
+import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,6 +26,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -54,7 +58,6 @@ class Phase1aRedisFailurePolicyTests {
         registry.add("spring.liquibase.user", postgres::getUsername);
         registry.add("spring.liquibase.password", postgres::getPassword);
         registry.add("spring.liquibase.contexts", () -> "test");
-        // Point Redis to a guaranteed closed local port to exercise outage failure policies
         registry.add("spring.data.redis.host", () -> "127.0.0.1");
         registry.add("spring.data.redis.port", () -> CLOSED_REDIS_PORT);
         registry.add("spring.data.redis.connect-timeout", () -> "250ms");
@@ -88,6 +91,8 @@ class Phase1aRedisFailurePolicyTests {
     void denylistCheckFailsOpenWithSanitizedWarnLogWhenRedisIsDown(CapturedOutput output) throws Exception {
         User alice = userRepository.findByEmail("alice@novabank.local").orElseThrow();
         String accessToken = jwtService.generateAccessToken(alice.getId(), alice.getEmail(), List.of("CUSTOMER"));
+        String payloadJson = new String(Base64.getUrlDecoder().decode(accessToken.split("\\.")[1]), StandardCharsets.UTF_8);
+        String jti = JsonPath.read(payloadJson, "$.jti");
 
         mockMvc.perform(get("/api/users/me")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken))
@@ -95,11 +100,15 @@ class Phase1aRedisFailurePolicyTests {
                 .andExpect(jsonPath("$.statusCode").value(200))
                 .andExpect(jsonPath("$.data.user.email").value("alice@novabank.local"));
 
-        String logs = output.getOut();
-        assertThat(logs)
-                .contains("failing open")
+        List<String> failOpenWarnLines = Arrays.stream(output.getOut().split("\\R"))
+                .filter(line -> line.contains("WARN") && line.contains("failing open"))
+                .toList();
+
+        assertThat(failOpenWarnLines).isNotEmpty();
+        assertThat(failOpenWarnLines).allSatisfy(line -> assertThat(line)
                 .doesNotContain(accessToken)
-                .doesNotContain("alice@novabank.local");
+                .doesNotContain(jti)
+                .doesNotContain("alice@novabank.local"));
     }
 
     private static int allocateClosedPort() {

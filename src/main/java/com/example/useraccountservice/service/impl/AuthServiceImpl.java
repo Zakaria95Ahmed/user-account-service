@@ -213,47 +213,57 @@ public class AuthServiceImpl implements AuthService {
                 .orElseThrow(() -> new UnauthorizedException("Invalid refresh token"));
 
         Instant now = Instant.now();
+        Long existingId = existing.getId();
+        String familyId = existing.getFamilyId();
+        Instant expiresAt = existing.getExpiresAt();
+        User user = existing.getUser();
+        Long userId = user.getId();
+        String userEmail = user.getEmail();
+        boolean userEnabled = user.isEnabled();
 
         // Reuse detection: presenting an already revoked refresh token revokes the entire token family
         if (existing.getRevokedAt() != null) {
-            refreshTokenRepository.revokeFamily(existing.getFamilyId(), now);
+            refreshTokenRepository.revokeFamily(familyId, now);
             log.warn("Refresh token reuse detected; revoked token family");
             throw new UnauthorizedException("Refresh token has been revoked");
         }
 
-        if (!existing.getExpiresAt().isAfter(now)) {
-            existing.setRevokedAt(now);
-            refreshTokenRepository.save(existing);
+        if (!expiresAt.isAfter(now)) {
+            refreshTokenRepository.revokeIfActive(existingId, now);
             throw new UnauthorizedException("Refresh token has expired");
         }
 
-        User user = existing.getUser();
-        if (!user.isEnabled()) {
-            refreshTokenRepository.revokeAllActiveByUserId(user.getId(), now);
+        if (!userEnabled) {
+            refreshTokenRepository.revokeAllActiveByUserId(userId, now);
             throw new ForbiddenException("User is disabled");
         }
-
-        // Rotate refresh token within the same family
-        String newRawRefreshToken = HashUtils.generateRandomToken256Bit();
-        RefreshToken rotated = RefreshToken.builder()
-                .user(user)
-                .familyId(existing.getFamilyId())
-                .tokenHash(HashUtils.sha256Hex(newRawRefreshToken))
-                .expiresAt(now.plusMillis(refreshExpirationMs))
-                .createdAt(now)
-                .build();
-        RefreshToken savedRotated = refreshTokenRepository.save(rotated);
-
-        existing.setRevokedAt(now);
-        existing.setReplacedBy(savedRotated.getId());
-        refreshTokenRepository.save(existing);
 
         List<String> roles = user.getRoles().stream()
                 .map(Role::getName)
                 .toList();
-
-        String newAccessToken = jwtService.generateAccessToken(user.getId(), user.getEmail(), roles);
         UserDTO userDTO = modelMapper.map(user, UserDTO.class);
+
+        // Conditional single-row revoke BEFORE creating the rotated token (eliminates concurrent refresh race)
+        int updated = refreshTokenRepository.revokeIfActive(existingId, now);
+        if (updated == 0) {
+            refreshTokenRepository.revokeFamily(familyId, now);
+            log.warn("Concurrent refresh token reuse detected; revoked token family");
+            throw new UnauthorizedException("Refresh token has been revoked");
+        }
+
+        String newRawRefreshToken = HashUtils.generateRandomToken256Bit();
+        RefreshToken rotated = RefreshToken.builder()
+                .user(userRepository.getReferenceById(userId))
+                .familyId(familyId)
+                .tokenHash(HashUtils.sha256Hex(newRawRefreshToken))
+                .expiresAt(now.plusMillis(refreshExpirationMs))
+                .createdAt(now)
+                .build();
+        RefreshToken savedRotated = refreshTokenRepository.saveAndFlush(rotated);
+
+        refreshTokenRepository.setReplacedBy(existingId, savedRotated.getId());
+
+        String newAccessToken = jwtService.generateAccessToken(userId, userEmail, roles);
 
         AuthResponse authResponse = AuthResponse.builder()
                 .token(newAccessToken)
