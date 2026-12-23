@@ -11,7 +11,7 @@ import com.example.useraccountservice.exceptions.BadRequestException;
 import com.example.useraccountservice.exceptions.ForbiddenException;
 import com.example.useraccountservice.exceptions.TooManyRequestsException;
 import com.example.useraccountservice.exceptions.UnauthorizedException;
-import com.example.useraccountservice.kafka.service.AccountEventPublisher;
+import com.example.useraccountservice.outbox.OutboxService;
 import com.example.useraccountservice.repository.AccountRepository;
 import com.example.useraccountservice.repository.RefreshTokenRepository;
 import com.example.useraccountservice.repository.RoleRepository;
@@ -22,8 +22,10 @@ import com.example.useraccountservice.security.JwtService;
 import com.example.useraccountservice.security.LoginAttemptStore;
 import com.example.useraccountservice.security.TokenDenylist;
 import com.example.useraccountservice.service.AuthService;
+import com.novabank.contracts.constants.ContractTypeIds;
+import com.novabank.contracts.constants.KafkaTopics;
 import com.novabank.contracts.enums.Currency;
-import com.novabank.contracts.events.UserRegistrationEvent;
+import com.novabank.contracts.events.UserRegisteredEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.modelmapper.ModelMapper;
@@ -37,6 +39,7 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -65,7 +68,7 @@ public class AuthServiceImpl implements AuthService {
     private final LoginAttemptStore loginAttemptStore;
     private final TokenDenylist tokenDenylist;
     private final ModelMapper modelMapper;
-    private final AccountEventPublisher accountEventPublisher;
+    private final OutboxService outboxService;
 
     @Value("${jwt.refresh-expiration:604800000}")
     private long refreshExpirationMs;
@@ -119,17 +122,24 @@ public class AuthServiceImpl implements AuthService {
 
         accountRepository.save(accountToSaveToDb);
 
-        // Note: Outbox pattern replaces direct Kafka publish in Phase 2.
-        // KI-61: bankName passed explicitly; @Builder.Default on nova-contracts does not change runtime behavior.
-        UserRegistrationEvent userRegistrationEvent = UserRegistrationEvent.builder()
+        // Phase 2a (resolves KI-23): write UserRegisteredEvent to outbox inside the same DB transaction.
+        // KI-121: UserRegisteredEvent Kafka key = email.
+        UserRegisteredEvent registeredEvent = UserRegisteredEvent.builder()
+                .eventId(UUID.randomUUID().toString())
                 .email(savedUser.getEmail())
                 .firstName(savedUser.getFirstName())
                 .lastName(savedUser.getLastName())
                 .accountNumber(accountNumber)
                 .bankName("NOVA BANK")
+                .occurredAt(Instant.now().truncatedTo(ChronoUnit.MICROS))
                 .build();
 
-        accountEventPublisher.publishedUserRegistrationEvent(userRegistrationEvent);
+        outboxService.enqueue(
+                KafkaTopics.USER_REGISTERED,
+                savedUser.getEmail(),
+                ContractTypeIds.USER_REGISTERED_V2,
+                registeredEvent
+        );
 
         UserDTO userDTO = modelMapper.map(savedUser, UserDTO.class);
 

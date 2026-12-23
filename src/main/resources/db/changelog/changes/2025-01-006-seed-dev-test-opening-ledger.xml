@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!--
+      KI-125: Explicit opening-balance CREDIT entries for dev/test seeded accounts so
+      SUM(CREDIT) - SUM(DEBIT) == accounts.balance holds for seeded accounts too.
+      Never executed in production (default Liquibase context is 'prod').
+    -->
+    <changeSet id="2025-01-006-seed-dev-test-opening-ledger" author="nova" context="dev or test">
+        <sql>
+            INSERT INTO ledger_entries (
+                command_id, transaction_reference, account_number, direction,
+                amount, balance_after, currency, initiated_by, created_at
+            )
+            SELECT
+                'SEED-OPENING-' || a.account_number,
+                'SEED-OPENING-' || a.account_number,
+                a.account_number,
+                'CREDIT',
+                a.balance,
+                a.balance,
+                a.currency,
+                'system@novabank.local',
+                CURRENT_TIMESTAMP
+            FROM accounts a
+            WHERE a.account_number IN ('0010000001', '0010000002')
+              AND a.balance &gt; 0;
+        </sql>
+        <rollback>
+            <sql splitStatements="false">
+                ALTER TABLE ledger_entries DISABLE TRIGGER trg_ledger_entries_append_only;
+                DELETE FROM ledger_entries WHERE command_id IN ('SEED-OPENING-0010000001', 'SEED-OPENING-0010000002');
+                ALTER TABLE ledger_entries ENABLE TRIGGER trg_ledger_entries_append_only;
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

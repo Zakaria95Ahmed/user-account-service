@@ -105,11 +105,12 @@ public class AccountServiceImpl implements AccountService {
     @Override
     @Transactional
     public ApiResponse<AccountDTO> changeAccountStatus(String accountNumber, AccountStatus status) {
-        Account account = accountRepository.findByAccountNumber(accountNumber)
+        // KI-128: Acquire pessimistic write lock (plus @Version on Account) to serialize safely with concurrent BalanceCommands.
+        Account account = accountRepository.findByAccountNumberForUpdate(accountNumber)
                 .orElseThrow(() -> new NotFoundException("Account Not Found"));
 
         account.setAccountStatus(status);
-        Account savedAccount = accountRepository.save(account);
+        Account savedAccount = accountRepository.saveAndFlush(account);
 
         AccountDTO accountDTO = toAccountDto(savedAccount);
 

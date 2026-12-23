@@ -3,6 +3,7 @@ package com.example.useraccountservice;
 import com.example.useraccountservice.dto.AccountDTO;
 import com.example.useraccountservice.dto.ApiResponse;
 import com.example.useraccountservice.entity.User;
+import com.example.useraccountservice.repository.LedgerEntryRepository;
 import com.example.useraccountservice.repository.RefreshTokenRepository;
 import com.example.useraccountservice.repository.UserRepository;
 import com.example.useraccountservice.service.AccountService;
@@ -51,6 +52,9 @@ class LiquibaseTestContextTests {
     private RefreshTokenRepository refreshTokenRepository;
 
     @Autowired
+    private LedgerEntryRepository ledgerEntryRepository;
+
+    @Autowired
     private PasswordEncoder passwordEncoder;
 
     @Test
@@ -71,6 +75,12 @@ class LiquibaseTestContextTests {
                     assertThat(a.getBalance()).isEqualByComparingTo(new BigDecimal("1000.0000"));
                     assertThat(a.getCreatedAt()).isNotNull();
                 });
+
+        // KI-125: seeded dev/test accounts reconcile against opening-balance ledger entries
+        assertThat(ledgerEntryRepository.sumSignedBalanceByAccountNumber("0010000001"))
+                .isEqualByComparingTo("1000.0000");
+        assertThat(ledgerEntryRepository.sumSignedBalanceByAccountNumber("0010000002"))
+                .isEqualByComparingTo("500.0000");
     }
 
     @Test

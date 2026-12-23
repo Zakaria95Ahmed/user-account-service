@@ -1,7 +1,6 @@
 package com.example.useraccountservice;
 
 import com.example.useraccountservice.entity.User;
-import com.example.useraccountservice.kafka.service.AccountEventPublisher;
 import com.example.useraccountservice.repository.UserRepository;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.BeforeEach;
@@ -70,9 +69,6 @@ class Phase0aWebAndSecurityTests {
 
     @Autowired
     private StringRedisTemplate redisTemplate;
-
-    @MockitoBean
-    private AccountEventPublisher accountEventPublisher;
 
     @BeforeEach
     void clearRedis() {

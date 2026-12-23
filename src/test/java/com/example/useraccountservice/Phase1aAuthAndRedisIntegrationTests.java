@@ -2,7 +2,6 @@ package com.example.useraccountservice;
 
 import com.example.useraccountservice.entity.RefreshToken;
 import com.example.useraccountservice.entity.User;
-import com.example.useraccountservice.kafka.service.AccountEventPublisher;
 import com.example.useraccountservice.repository.RefreshTokenRepository;
 import com.example.useraccountservice.repository.UserRepository;
 import com.example.useraccountservice.security.HashUtils;
@@ -90,9 +89,6 @@ class Phase1aAuthAndRedisIntegrationTests {
 
     @Autowired
     private JwtKeyProvider jwtKeyProvider;
-
-    @MockitoBean
-    private AccountEventPublisher accountEventPublisher;
 
     @BeforeEach
     void resetState() {

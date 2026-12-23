@@ -5,7 +5,6 @@ import com.example.useraccountservice.controller.AdminUserController;
 import com.example.useraccountservice.entity.Account;
 import com.example.useraccountservice.entity.User;
 import com.example.useraccountservice.enums.AccountStatus;
-import com.example.useraccountservice.kafka.service.AccountEventPublisher;
 import com.example.useraccountservice.repository.AccountRepository;
 import com.example.useraccountservice.repository.UserRepository;
 import com.example.useraccountservice.security.JwtService;
@@ -84,9 +83,6 @@ class Phase1aAccountIdorAndLookupTests {
 
     @Autowired
     private AdminAccountController adminAccountController;
-
-    @MockitoBean
-    private AccountEventPublisher accountEventPublisher;
 
     @BeforeEach
     void restoreSeedState() {

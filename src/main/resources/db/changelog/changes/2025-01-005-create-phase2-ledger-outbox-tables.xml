@@ -1,0 +1,162 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="2025-01-005-create-processed-events-table" author="nova">
+        <createTable tableName="processed_events">
+            <column name="event_id" type="VARCHAR(64)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="handler_name" type="VARCHAR(100)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="processed_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addPrimaryKey
+                tableName="processed_events"
+                columnNames="event_id, handler_name"
+                constraintName="pk_processed_events"/>
+        <createIndex tableName="processed_events" indexName="idx_processed_events_processed_at">
+            <column name="processed_at"/>
+        </createIndex>
+        <rollback>
+            <dropTable tableName="processed_events"/>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="2025-01-005-create-ledger-entries-table" author="nova">
+        <createTable tableName="ledger_entries">
+            <column name="id" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" primaryKeyName="pk_ledger_entries" nullable="false"/>
+            </column>
+            <column name="command_id" type="VARCHAR(64)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="transaction_reference" type="VARCHAR(64)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="account_number" type="VARCHAR(32)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="direction" type="VARCHAR(10)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="amount" type="NUMERIC(19,4)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="balance_after" type="NUMERIC(19,4)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="currency" type="VARCHAR(10)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="initiated_by" type="VARCHAR(255)"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+
+        <addForeignKeyConstraint
+                baseTableName="ledger_entries"
+                baseColumnNames="account_number"
+                constraintName="fk_ledger_entries_account_number"
+                referencedTableName="accounts"
+                referencedColumnNames="account_number"
+                onDelete="RESTRICT"/>
+
+        <addUniqueConstraint
+                tableName="ledger_entries"
+                columnNames="command_id, account_number, direction"
+                constraintName="uk_ledger_entries_cmd_acc_dir"/>
+
+        <sql>
+            ALTER TABLE ledger_entries
+                ADD CONSTRAINT chk_ledger_entries_direction CHECK (direction IN ('CREDIT', 'DEBIT')),
+                ADD CONSTRAINT chk_ledger_entries_amount_positive CHECK (amount &gt; 0),
+                ADD CONSTRAINT chk_ledger_entries_balance_non_negative CHECK (balance_after &gt;= 0),
+                ADD CONSTRAINT chk_ledger_entries_currency CHECK (currency IN ('USD', 'EUR', 'NGN'));
+        </sql>
+
+        <sql splitStatements="false">
+            CREATE OR REPLACE FUNCTION prevent_ledger_entries_mutation()
+            RETURNS TRIGGER AS $$
+            BEGIN
+                RAISE EXCEPTION 'ledger_entries is append-only; UPDATE and DELETE are forbidden';
+            END;
+            $$ LANGUAGE plpgsql;
+
+            CREATE TRIGGER trg_ledger_entries_append_only
+                BEFORE UPDATE OR DELETE ON ledger_entries
+                FOR EACH ROW
+                EXECUTE FUNCTION prevent_ledger_entries_mutation();
+        </sql>
+
+        <createIndex tableName="ledger_entries" indexName="idx_ledger_entries_account_created">
+            <column name="account_number"/>
+            <column name="created_at"/>
+        </createIndex>
+
+        <createIndex tableName="ledger_entries" indexName="idx_ledger_entries_tx_ref">
+            <column name="transaction_reference"/>
+        </createIndex>
+
+        <rollback>
+            <sql splitStatements="false">
+                DROP TRIGGER IF EXISTS trg_ledger_entries_append_only ON ledger_entries;
+                DROP FUNCTION IF EXISTS prevent_ledger_entries_mutation();
+            </sql>
+            <dropTable tableName="ledger_entries"/>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="2025-01-005-create-outbox-table" author="nova">
+        <createTable tableName="outbox">
+            <column name="id" type="UUID">
+                <constraints primaryKey="true" primaryKeyName="pk_outbox" nullable="false"/>
+            </column>
+            <column name="topic" type="VARCHAR(128)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="message_key" type="VARCHAR(255)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="type_id" type="VARCHAR(64)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="payload" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="published_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="attempts" type="INT" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="last_error" type="VARCHAR(500)"/>
+        </createTable>
+
+        <sql>
+            ALTER TABLE outbox
+                ADD CONSTRAINT chk_outbox_attempts_non_negative CHECK (attempts &gt;= 0);
+
+            CREATE INDEX idx_outbox_unpublished_created
+                ON outbox (created_at ASC, id ASC)
+                WHERE published_at IS NULL;
+
+            CREATE INDEX idx_outbox_published_at
+                ON outbox (published_at)
+                WHERE published_at IS NOT NULL;
+        </sql>
+
+        <rollback>
+            <dropTable tableName="outbox"/>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

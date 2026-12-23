@@ -1,7 +1,6 @@
 package com.example.useraccountservice;
 
 import com.example.useraccountservice.entity.User;
-import com.example.useraccountservice.kafka.service.AccountEventPublisher;
 import com.example.useraccountservice.repository.UserRepository;
 import com.example.useraccountservice.security.JwtService;
 import com.jayway.jsonpath.JsonPath;
@@ -72,9 +71,6 @@ class Phase1aRedisFailurePolicyTests {
 
     @Autowired
     private UserRepository userRepository;
-
-    @MockitoBean
-    private AccountEventPublisher accountEventPublisher;
 
     @Test
     void loginFailsClosedWith503ApiResponseWhenRedisIsDown() throws Exception {

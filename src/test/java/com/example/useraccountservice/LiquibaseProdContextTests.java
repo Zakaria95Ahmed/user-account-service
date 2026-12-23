@@ -76,9 +76,18 @@ class LiquibaseProdContextTests {
         assertThat(userRepository.findByEmail("alice@novabank.local")).isEmpty();
         assertThat(userRepository.findByEmail("bob@novabank.local")).isEmpty();
 
-        // Phase 1a: refresh_tokens table must be applied in prod context
+        // Phase 1a + Phase 2a changesets must be applied in prod context; dev/test opening ledger must NOT run
         List<String> executedIds = jdbcTemplate.queryForList("SELECT id FROM databasechangelog", String.class);
-        assertThat(executedIds).contains("2025-01-004-create-refresh-tokens-table");
+        assertThat(executedIds).contains(
+                "2025-01-004-create-refresh-tokens-table",
+                "2025-01-005-create-processed-events-table",
+                "2025-01-005-create-ledger-entries-table",
+                "2025-01-005-create-outbox-table"
+        );
+        assertThat(executedIds).doesNotContain(
+                "2025-01-003-seed-dev-test-users-and-accounts",
+                "2025-01-006-seed-dev-test-opening-ledger"
+        );
 
         List<String> refreshColumns = jdbcTemplate.queryForList(
                 """
@@ -89,6 +98,30 @@ class LiquibaseProdContextTests {
         );
         assertThat(refreshColumns).containsExactlyInAnyOrder(
                 "id", "user_id", "family_id", "token_hash", "expires_at", "revoked_at", "replaced_by", "created_at"
+        );
+
+        List<String> ledgerColumns = jdbcTemplate.queryForList(
+                """
+                SELECT column_name FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'ledger_entries'
+                """,
+                String.class
+        );
+        assertThat(ledgerColumns).containsExactlyInAnyOrder(
+                "id", "command_id", "transaction_reference", "account_number",
+                "direction", "amount", "balance_after", "currency", "initiated_by", "created_at"
+        );
+
+        List<String> outboxColumns = jdbcTemplate.queryForList(
+                """
+                SELECT column_name FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'outbox'
+                """,
+                String.class
+        );
+        assertThat(outboxColumns).containsExactlyInAnyOrder(
+                "id", "topic", "message_key", "type_id", "payload",
+                "created_at", "published_at", "attempts", "last_error"
         );
 
         // Bootstrap admin should be created with normalized lowercase email
@@ -122,7 +155,9 @@ class LiquibaseProdContextTests {
                 "Mixed@NovaBank.Local", "hash", "Mixed", true
         )).isInstanceOf(DataIntegrityViolationException.class);
 
-        Long userId = userRepository.findByEmail("admin@novabank.local").orElseThrow().getId();
+        User admin = userRepository.findByEmail("admin@novabank.local").orElseThrow();
+        Long userId = admin.getId();
+        String adminAccNum = accountRepository.findByUser(admin).orElseThrow().getAccountNumber();
 
         // Invalid currency 'EURO' violates CHECK constraint
         assertThatThrownBy(() -> jdbcTemplate.update(
@@ -147,6 +182,37 @@ class LiquibaseProdContextTests {
         assertThatThrownBy(() -> jdbcTemplate.update(
                 "INSERT INTO refresh_tokens (user_id, family_id, token_hash, expires_at) VALUES (?, ?, ?, ?)",
                 userId, UUID.randomUUID().toString(), hash, expiresAt
+        )).isInstanceOf(DataIntegrityViolationException.class);
+
+        // Phase 2a: ledger_entries unique (command_id, account_number, direction) and direction CHECK constraints
+        String cmdId = UUID.randomUUID().toString();
+        jdbcTemplate.update(
+                """
+                INSERT INTO ledger_entries (command_id, transaction_reference, account_number, direction,
+                                            amount, balance_after, currency, initiated_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                cmdId, "DEP-CHK-1", adminAccNum, "CREDIT",
+                new BigDecimal("10.0000"), new BigDecimal("10.0000"), "USD", "admin@novabank.local"
+        );
+        assertThatThrownBy(() -> jdbcTemplate.update(
+                """
+                INSERT INTO ledger_entries (command_id, transaction_reference, account_number, direction,
+                                            amount, balance_after, currency, initiated_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                cmdId, "DEP-CHK-1", adminAccNum, "CREDIT",
+                new BigDecimal("10.0000"), new BigDecimal("10.0000"), "USD", "admin@novabank.local"
+        )).isInstanceOf(DataIntegrityViolationException.class);
+
+        assertThatThrownBy(() -> jdbcTemplate.update(
+                """
+                INSERT INTO ledger_entries (command_id, transaction_reference, account_number, direction,
+                                            amount, balance_after, currency, initiated_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                UUID.randomUUID().toString(), "DEP-CHK-2", adminAccNum, "INVALID_DIR",
+                new BigDecimal("10.0000"), new BigDecimal("10.0000"), "USD", "admin@novabank.local"
         )).isInstanceOf(DataIntegrityViolationException.class);
     }
 }

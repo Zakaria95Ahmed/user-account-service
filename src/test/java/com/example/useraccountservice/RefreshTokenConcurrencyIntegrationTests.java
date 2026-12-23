@@ -1,6 +1,5 @@
 package com.example.useraccountservice;
 
-import com.example.useraccountservice.kafka.service.AccountEventPublisher;
 import com.example.useraccountservice.repository.RefreshTokenRepository;
 import com.example.useraccountservice.security.HashUtils;
 import com.jayway.jsonpath.JsonPath;
@@ -67,9 +66,6 @@ class RefreshTokenConcurrencyIntegrationTests {
 
     @Autowired
     private StringRedisTemplate redisTemplate;
-
-    @MockitoBean
-    private AccountEventPublisher accountEventPublisher;
 
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
