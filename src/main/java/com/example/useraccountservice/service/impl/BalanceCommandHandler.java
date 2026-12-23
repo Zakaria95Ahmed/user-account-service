@@ -63,6 +63,11 @@ public class BalanceCommandHandler {
         if (inserted == 0) {
             log.info("Duplicate BalanceCommand ignored (commandId={}, reference={})",
                     commandId, command.getTransactionReference());
+            if (command.getTransactionReference() != null
+                    && outboxService.republishPublished(KafkaTopics.ACCOUNT_BALANCE_RESULTS, command.getTransactionReference())) {
+                log.warn("Re-published the stored result for a duplicate BalanceCommand (commandId={}, reference={})",
+                        commandId, command.getTransactionReference());
+            }
             return;
         }
 
