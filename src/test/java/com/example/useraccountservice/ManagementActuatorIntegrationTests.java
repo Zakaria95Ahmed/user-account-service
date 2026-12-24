@@ -116,4 +116,26 @@ class ManagementActuatorIntegrationTests {
             throw new UncheckedIOException(e);
         }
     }
+
+    @org.junit.jupiter.api.Test
+    void prometheusEndpointOnManagementPortExposesMetricsWithoutAuth(
+            @org.springframework.beans.factory.annotation.Autowired org.springframework.core.env.Environment environment)
+            throws Exception {
+        Integer managementPort = environment.getProperty("local.management.port", Integer.class);
+        org.junit.jupiter.api.Assertions.assertNotNull(managementPort, "management port was not resolved");
+        java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder()
+                .version(java.net.http.HttpClient.Version.HTTP_1_1)
+                .build();
+        java.net.http.HttpRequest request = java.net.http.HttpRequest
+                .newBuilder(java.net.URI.create("http://127.0.0.1:" + managementPort + "/actuator/prometheus"))
+                .GET()
+                .build();
+        java.net.http.HttpResponse<String> response =
+                client.send(request, java.net.http.HttpResponse.BodyHandlers.ofString());
+        org.junit.jupiter.api.Assertions.assertEquals(200, response.statusCode());
+        org.junit.jupiter.api.Assertions.assertTrue(response.body().contains("jvm_memory_used_bytes"),
+                "jvm metrics are missing from the prometheus output");
+        org.junit.jupiter.api.Assertions.assertTrue(response.body().contains("application=\""),
+                "the application tag is missing from the prometheus output");
+    }
 }
