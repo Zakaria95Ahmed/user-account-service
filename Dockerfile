@@ -1,5 +1,5 @@
 # Stage 1: Build (relies on installed mvn in base image; no mvnw)
-# KI-62: mvn dependency:go-offline requires com.novabank:nova-contracts:0.1.0-SNAPSHOT in a reachable repo / build context
+# KI-62: mvn dependency:go-offline requires com.novabank:nova-contracts:0.2.0-SNAPSHOT in a reachable repo / build context
 FROM maven:3.9.12-amazoncorretto-21 AS build
 WORKDIR /app
 
@@ -23,4 +23,7 @@ USER app
 
 EXPOSE 8081 8091
 
-ENTRYPOINT ["java", "-Duser.timezone=UTC", "-jar", "app.jar"]
+# Container health for Docker/compose: readiness on the management port (needs BusyBox wget in the runtime image).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD wget -q -O /dev/null http://127.0.0.1:${MANAGEMENT_PORT:-8091}/actuator/health/readiness || exit 1
+
+ENTRYPOINT ["java","-XX:MaxRAMPercentage=75.0","-XX:+ExitOnOutOfMemoryError","-Duser.timezone=UTC","-jar","app.jar"]
