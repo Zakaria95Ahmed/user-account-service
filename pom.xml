@@ -208,4 +208,13 @@
         </plugins>
     </build>
 
+    <repositories>
+        <repository>
+            <id>github-nova</id>
+            <url>https://maven.pkg.github.com/Zakaria95Ahmed/nova-contracts</url>
+            <snapshots>
+                <enabled>true</enabled>
+            </snapshots>
+        </repository>
+    </repositories>
 </project>

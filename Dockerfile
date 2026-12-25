@@ -4,12 +4,12 @@ FROM maven:3.9.12-amazoncorretto-21 AS build
 WORKDIR /app
 
 # Cache dependencies
-COPY pom.xml .
-RUN mvn dependency:go-offline -B
+COPY pom.xml settings-ci.xml ./
+RUN --mount=type=secret,id=nova_packages_token NOVA_PACKAGES_TOKEN="$(cat /run/secrets/nova_packages_token)" mvn -s settings-ci.xml dependency:go-offline -B
 
 # Compile the service into an executable jar
 COPY src ./src
-RUN mvn clean package -DskipTests -B
+RUN --mount=type=secret,id=nova_packages_token NOVA_PACKAGES_TOKEN="$(cat /run/secrets/nova_packages_token)" mvn -s settings-ci.xml clean package -DskipTests -B
 
 # Stage 2: Runtime (KI-63: non-root app user)
 FROM amazoncorretto:21-alpine

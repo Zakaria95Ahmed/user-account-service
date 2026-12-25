@@ -2,9 +2,10 @@ name: User Account Service CI/CD
 
 on:
   push:
-    branches: [ "master", "dev" ]
+    branches: [ "main", "dev" ]
   pull_request:
-    branches: [ "master" ]
+    branches: [ "main" ]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -22,12 +23,14 @@ jobs:
           distribution: 'corretto'
           cache: 'maven'
       - name: Build and verify with Maven
-        run: mvn -B clean verify
+        run: mvn -B -s settings-ci.xml clean verify
+        env:
+          NOVA_PACKAGES_TOKEN: ${{ secrets.NOVA_PACKAGES_TOKEN }}
 
   # --- STAGE 2: DEPLOYMENT (Only runs on PUSH/MERGE to master) ---
   deploy:
     needs: build-verification
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: SSH and Update Service
@@ -38,7 +41,7 @@ jobs:
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           script: |
             cd /home/ec2-user/projects/novabank-user-account-service
-            git pull origin master
+            git pull origin main
             cd /home/ec2-user/projects
             docker compose up -d --build user-account-service
             docker image prune -f
